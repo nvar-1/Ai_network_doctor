@@ -1,0 +1,225 @@
+﻿"""Main window and navigation for AI Network Doctor."""
+
+from PySide6.QtWidgets import (
+    QMainWindow,
+    QWidget,
+    QHBoxLayout,
+    QVBoxLayout,
+    QLabel,
+    QPushButton,
+    QStackedWidget,
+    QFrame,
+)
+
+from src.ui.dataset_page import DatasetPage
+from src.ui.ml_page import MLPage
+from src.ui.network_diagnostics_page import NetworkDiagnosticsPage
+from src.ui.assistant_page import AssistantPage
+from src.ui.analytics_page import AnalyticsPage
+
+
+APP_STYLE = """
+QMainWindow, QWidget {
+    background: #0b1422;
+    color: #e5edf7;
+}
+QFrame#Sidebar {
+    background: #101e30;
+    border-right: 1px solid #263b54;
+}
+QLabel#Brand {
+    color: #52d9e8;
+    font-size: 17pt;
+    font-weight: 900;
+}
+QLabel#SubBrand {
+    color: #8299b4;
+    font-size: 8pt;
+}
+QLabel#PageTitle {
+    color: #f1f6fc;
+    font-size: 20pt;
+    font-weight: 800;
+}
+QLabel#Muted {
+    color: #91a6bf;
+}
+QPushButton {
+    background: #192b41;
+    color: #dce9f7;
+    border: 1px solid #2c4663;
+    border-radius: 8px;
+    padding: 10px 13px;
+    text-align: left;
+}
+QPushButton:hover {
+    background: #223d59;
+    border-color: #4bbfd0;
+}
+QPushButton:checked {
+    background: #16465a;
+    border-color: #42c8d8;
+    color: white;
+}
+QPushButton#Primary {
+    background: #087f91;
+    border: 1px solid #19b5c5;
+    color: white;
+    font-weight: 700;
+}
+QLineEdit, QComboBox, QTextEdit, QPlainTextEdit, QTableWidget {
+    background: #101e30;
+    color: #e5edf7;
+    border: 1px solid #2b435d;
+    border-radius: 7px;
+    padding: 7px;
+}
+QProgressBar {
+    background: #17283d;
+    border: 1px solid #2b435d;
+    border-radius: 6px;
+    text-align: center;
+    min-height: 16px;
+}
+QProgressBar::chunk {
+    background: #20aabd;
+    border-radius: 5px;
+}
+"""
+
+
+class MainWindow(QMainWindow):
+
+    def __init__(self):
+        super().__init__()
+
+        self.setWindowTitle("AI Network Doctor")
+        self.resize(1250, 800)
+        self.setMinimumSize(950, 650)
+        self.setStyleSheet(APP_STYLE)
+
+        central = QWidget()
+        outer = QHBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(245)
+
+        side_layout = QVBoxLayout(sidebar)
+        side_layout.setContentsMargins(18, 24, 18, 18)
+        side_layout.setSpacing(10)
+
+        brand = QLabel("◆ AI NETWORK")
+        brand.setObjectName("Brand")
+
+        sub = QLabel("DOCTOR / LOCAL INTELLIGENCE")
+        sub.setObjectName("SubBrand")
+
+        side_layout.addWidget(brand)
+        side_layout.addWidget(sub)
+        side_layout.addSpacing(22)
+
+        self.stack = QStackedWidget()
+
+        self.dataset_page = DatasetPage()
+        self.ml_page = MLPage()
+        self.overview_page = self._make_overview()
+        self.network_page = NetworkDiagnosticsPage()
+        self.assistant_page = AssistantPage()
+        self.analytics_page = AnalyticsPage()
+
+        navigation = [
+            ("Overview", self.overview_page),
+            ("Dataset Center", self.dataset_page),
+            ("ML Workbench", self.ml_page),
+            ("Analytics", self.analytics_page),
+            ("Network Diagnostics", self.network_page),
+            ("AI Assistant", self.assistant_page),
+        ]
+
+        self.nav_buttons = []
+
+        for index, (label, page) in enumerate(navigation):
+            self.stack.addWidget(page)
+
+            button = QPushButton(label)
+            button.setCheckable(True)
+            button.clicked.connect(
+                lambda checked=False, target=index:
+                self.navigate(target)
+            )
+
+            side_layout.addWidget(button)
+            self.nav_buttons.append(button)
+
+        side_layout.addStretch()
+
+        footer = QLabel("LOCAL MODE • OFFLINE-READY")
+        footer.setObjectName("Muted")
+        side_layout.addWidget(footer)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(24, 22, 24, 22)
+        content_layout.addWidget(self.stack)
+        outer.addWidget(sidebar)
+        outer.addWidget(content, 1)
+
+        self.setCentralWidget(central)
+
+        # Dataset Center -> ML Workbench
+        self.dataset_page.dataset_ready.connect(
+            self.ml_page.set_dataset
+        )
+
+        # Dataset Center -> Analytics
+        self.dataset_page.dataset_ready.connect(
+            self.analytics_page.set_dataset
+        )
+
+        # ML Workbench -> Analytics
+        self.ml_page.analysis_completed.connect(
+            self.analytics_page.set_analysis_result
+        )
+
+        self.navigate(0)
+
+    def _make_overview(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("AI Network Doctor")
+        title.setObjectName("PageTitle")
+
+        description = QLabel(
+            "Local dataset analysis and network diagnostics.\n\n"
+            "Start in Dataset Center: choose a CSV, Excel, or JSON dataset. "
+            "Then open ML Workbench to run classification when a label "
+            "exists, or anomaly detection when no label is available.\n\n"
+            "Analytics automatically displays charts and results for "
+            "the currently selected dataset and its latest ML analysis. "
+            "You do not need to select a report manually.\n\n"
+            "Use Network Diagnostics for basic Ping, DNS, Traceroute "
+            "and HTTP / HTTPS checks."
+        )
+
+        description.setObjectName("Muted")
+        description.setWordWrap(True)
+
+        layout.addWidget(title)
+        layout.addSpacing(12)
+        layout.addWidget(description)
+        layout.addStretch()
+
+        return page
+
+    def navigate(self, index: int):
+        self.stack.setCurrentIndex(index)
+
+        for i, button in enumerate(self.nav_buttons):
+            button.setChecked(i == index)
+
+        if self.stack.currentWidget() is self.analytics_page:
+            self.analytics_page.refresh()

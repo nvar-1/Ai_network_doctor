@@ -1,0 +1,797 @@
+"""Dataset-driven Analytics Dashboard with expandable charts."""
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPainter, QPen, QFont, QColor
+from PySide6.QtWidgets import (
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QDialog,
+    QScrollArea,
+)
+
+
+class BarChart(QWidget):
+    """Qt-native bar chart with double-click enlargement."""
+
+    def __init__(
+        self,
+        title="",
+        labels=None,
+        values=None,
+        parent=None,
+        expandable=True,
+        empty_message="No chart data available",
+    ):
+        super().__init__(parent)
+        self.title = title
+        self.labels = labels or []
+        self.values = values or []
+        self.expandable = expandable
+        self.empty_message = empty_message
+
+        self.setMinimumHeight(260)
+        self.setMinimumWidth(320)
+
+        if expandable:
+            self.setToolTip("Double-click to enlarge this chart")
+
+    def set_data(self, title, labels=None, values=None):
+        self.title = title
+        self.labels = labels or []
+        self.values = values or []
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        painter.fillRect(
+            self.rect(),
+            QColor("#101e30"),
+        )
+
+        painter.setPen(QPen(QColor("#f1f6fc")))
+
+        title_font = QFont()
+        title_font.setPointSize(11)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+
+        painter.drawText(12, 25, self.title)
+
+        if not self.values or not any(
+            isinstance(v, (int, float)) and v > 0
+            for v in self.values
+        ):
+            painter.setPen(QPen(QColor("#91a6bf")))
+            painter.drawText(
+                self.rect().adjusted(10, 35, -10, -10),
+                Qt.AlignmentFlag.AlignCenter,
+                self.empty_message,
+            )
+            return
+
+        left = 48
+        right = self.width() - 18
+        top = 55
+        bottom = self.height() - 65
+
+        chart_height = max(1, bottom - top)
+        chart_width = max(1, right - left)
+
+        max_value = max(float(v) for v in self.values)
+        count = len(self.values)
+        slot = chart_width / count
+        bar_width = max(5, min(42, slot * 0.58))
+
+        painter.setPen(QPen(QColor("#40536b")))
+        painter.drawLine(left, top, left, bottom)
+        painter.drawLine(left, bottom, right, bottom)
+
+        for index, value in enumerate(self.values):
+            value = float(value)
+
+            bar_height = (
+                value / max_value
+            ) * (chart_height - 24)
+
+            x = left + index * slot + (
+                slot - bar_width
+            ) / 2
+
+            y = bottom - bar_height
+
+            painter.fillRect(
+                int(x),
+                int(y),
+                int(bar_width),
+                max(1, int(bar_height)),
+                QColor("#20b9d2"),
+            )
+
+            painter.setPen(QPen(QColor("#f1f6fc")))
+            painter.drawText(
+                int(x - 12),
+                int(max(top, y - 22)),
+                int(bar_width + 24),
+                20,
+                Qt.AlignmentFlag.AlignCenter,
+                f"{value:.3g}",
+            )
+
+            label = (
+                str(self.labels[index])
+                if index < len(self.labels)
+                else str(index + 1)
+            )
+
+            if len(label) > 14:
+                label = label[:13] + "…"
+
+            painter.setPen(QPen(QColor("#c2d1e1")))
+            painter.drawText(
+                int(x - slot * 0.4),
+                bottom + 8,
+                int(slot * 1.8),
+                48,
+                Qt.AlignmentFlag.AlignHCenter
+                | Qt.AlignmentFlag.AlignTop,
+                label,
+            )
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.expandable:
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.title or "Chart")
+        dialog.resize(1050, 680)
+        dialog.setStyleSheet(
+            "QDialog { background: #0b1422; color: #e5edf7; }"
+        )
+
+        layout = QVBoxLayout(dialog)
+
+        enlarged = BarChart(
+            self.title,
+            self.labels,
+            self.values,
+            expandable=False,
+            empty_message=self.empty_message,
+        )
+        enlarged.setMinimumSize(900, 560)
+        layout.addWidget(enlarged)
+
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(dialog.accept)
+        layout.addWidget(close_button)
+
+        dialog.exec()
+
+
+class ConfusionMatrixChart(QWidget):
+    """Heatmap-style confusion matrix with enlargement."""
+
+    def __init__(
+        self,
+        labels=None,
+        matrix=None,
+        parent=None,
+        expandable=True,
+    ):
+        super().__init__(parent)
+
+        self.labels = labels or []
+        self.matrix = matrix or []
+        self.expandable = expandable
+
+        self.setMinimumHeight(260)
+        self.setMinimumWidth(320)
+
+        if expandable:
+            self.setToolTip("Double-click to enlarge this matrix")
+
+    def set_data(self, labels=None, matrix=None):
+        self.labels = labels or []
+        self.matrix = matrix or []
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#101e30"))
+
+        painter.setPen(QPen(QColor("#f1f6fc")))
+
+        font = QFont()
+        font.setBold(True)
+        font.setPointSize(11)
+        painter.setFont(font)
+
+        painter.drawText(12, 25, "Confusion Matrix")
+
+        if not self.matrix or not self.labels:
+            painter.setPen(QPen(QColor("#91a6bf")))
+            painter.drawText(
+                self.rect().adjusted(10, 35, -10, -10),
+                Qt.AlignmentFlag.AlignCenter,
+                "Confusion matrix unavailable",
+            )
+            return
+
+        rows = len(self.matrix)
+        cols = len(self.matrix[0]) if rows else 0
+
+        if not rows or not cols:
+            return
+
+        max_value = max(
+            max(float(v) for v in row)
+            for row in self.matrix
+        ) or 1
+
+        available_width = self.width() - 110
+        available_height = self.height() - 85
+
+        cell_width = min(100, available_width / cols)
+        cell_height = min(65, available_height / rows)
+
+        start_x = 95
+        start_y = 60
+
+        for col in range(cols):
+            label = str(self.labels[col])[:12]
+            painter.setPen(QPen(QColor("#c2d1e1")))
+            painter.drawText(
+                int(start_x + col * cell_width),
+                43,
+                int(cell_width),
+                18,
+                Qt.AlignmentFlag.AlignCenter,
+                label,
+            )
+
+        for row in range(rows):
+            row_label = str(self.labels[row])[:12]
+
+            painter.setPen(QPen(QColor("#c2d1e1")))
+            painter.drawText(
+                8,
+                int(start_y + row * cell_height),
+                80,
+                int(cell_height),
+                Qt.AlignmentFlag.AlignCenter,
+                row_label,
+            )
+
+            for col in range(cols):
+                value = float(self.matrix[row][col])
+                intensity = min(1.0, value / max_value)
+
+                color = QColor(
+                    int(20 + 20 * intensity),
+                    int(65 + 145 * intensity),
+                    int(85 + 110 * intensity),
+                )
+
+                x = int(start_x + col * cell_width)
+                y = int(start_y + row * cell_height)
+
+                painter.fillRect(
+                    x,
+                    y,
+                    int(cell_width - 3),
+                    int(cell_height - 3),
+                    color,
+                )
+                painter.setPen(QPen(QColor("#ffffff")))
+                painter.drawText(
+                    x,
+                    y,
+                    int(cell_width - 3),
+                    int(cell_height - 3),
+                    Qt.AlignmentFlag.AlignCenter,
+                    f"{value:g}",
+                )
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.expandable:
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Confusion Matrix")
+        dialog.resize(900, 650)
+        dialog.setStyleSheet(
+            "QDialog { background: #0b1422; color: #e5edf7; }"
+        )
+
+        layout = QVBoxLayout(dialog)
+
+        enlarged = ConfusionMatrixChart(
+            self.labels,
+            self.matrix,
+            expandable=False,
+        )
+        enlarged.setMinimumSize(750, 520)
+        layout.addWidget(enlarged)
+
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(dialog.accept)
+        layout.addWidget(close_button)
+
+        dialog.exec()
+
+
+class AnalyticsPage(QWidget):
+    """Analytics automatically follows the selected dataset and ML result."""
+
+    def __init__(self):
+        super().__init__()
+
+        self.current_dataset_path = None
+        self.current_label_column = None
+        self.current_report = {}
+
+        self.setStyleSheet("""
+            QLabel#PageTitle {
+                color: #f1f6fc;
+                font-size: 20pt;
+                font-weight: 800;
+            }
+
+            QLabel#Muted {
+                color: #91a6bf;
+            }
+
+            QFrame#AnalyticsCard {
+                background: #101e30;
+                border: 1px solid #2b435d;
+                border-radius: 10px;
+            }
+
+            QPushButton, QComboBox {
+                background: #192b41;
+                color: #dce9f7;
+                border: 1px solid #2c4663;
+                border-radius: 7px;
+                padding: 8px 12px;
+            }
+        """)
+
+        root = QVBoxLayout(self)
+
+        title = QLabel("Analytics Dashboard")
+        title.setObjectName("PageTitle")
+        root.addWidget(title)
+
+        description = QLabel(
+            "Live analytics for the currently selected dataset. "
+            "Run ML Workbench to update the model charts. "
+            "Double-click a chart to enlarge it."
+        )
+        description.setObjectName("Muted")
+        description.setWordWrap(True)
+        root.addWidget(description)
+
+        self.dataset_label = QLabel(
+            "No dataset selected. Choose one in Dataset Center."
+        )
+        self.dataset_label.setObjectName("Muted")
+        self.dataset_label.setWordWrap(True)
+        root.addWidget(self.dataset_label)
+
+        self.summary_label = QLabel(
+            "Select a dataset and run ML analysis."
+        )
+        self.summary_label.setObjectName("Muted")
+        self.summary_label.setWordWrap(True)
+        root.addWidget(self.summary_label)
+
+        self.stats_grid = QGridLayout()
+        root.addLayout(self.stats_grid)
+
+        self.content = QWidget()
+        self.content_layout = QVBoxLayout(self.content)
+
+        charts_grid = QGridLayout()
+        charts_grid.setSpacing(12)
+
+        self.metrics_chart = BarChart(
+            "Model Performance (%)",
+            empty_message="Classification metrics unavailable",
+        )
+
+        self.distribution_chart = BarChart(
+            "Class / Anomaly Distribution",
+        )
+
+        self.feature_chart = BarChart(
+            "Feature Importance",
+            empty_message="Feature importance unavailable",
+        )
+
+        self.matrix_chart = ConfusionMatrixChart()
+
+        self.score_chart = BarChart(
+            "Anomaly Score Distribution",
+        )
+
+        self.matrix_note = QLabel("")
+        self.matrix_note.setObjectName("Muted")
+        self.matrix_note.setWordWrap(True)
+        charts_grid.addWidget(self.metrics_chart, 0, 0)
+        charts_grid.addWidget(self.distribution_chart, 0, 1)
+        charts_grid.addWidget(self.feature_chart, 1, 0)
+        charts_grid.addWidget(self.matrix_chart, 1, 1)
+
+        self.content_layout.addLayout(charts_grid)
+
+        self.matrix_note.setWordWrap(True)
+        self.content_layout.addWidget(self.matrix_note)
+
+        self.score_chart.hide()
+        self.content_layout.addWidget(self.score_chart)
+
+        self.content_layout.addWidget(
+            QLabel("Dataset Column Explorer")
+        )
+
+        column_row = QHBoxLayout()
+        column_row.addWidget(QLabel("Dataset column:"))
+
+        self.column_combo = QComboBox()
+        self.column_combo.currentIndexChanged.connect(
+            self._show_column_chart
+        )
+        column_row.addWidget(self.column_combo, 1)
+
+        self.content_layout.addLayout(column_row)
+
+        self.column_chart = BarChart(
+            "Column distribution",
+        )
+        self.content_layout.addWidget(self.column_chart)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.content)
+
+        root.addWidget(scroll, 1)
+
+    def _clear_stats(self):
+        while self.stats_grid.count():
+            item = self.stats_grid.takeAt(0)
+            widget = item.widget()
+
+            if widget:
+                widget.deleteLater()
+
+    def _add_stat(self, row, column, title, value):
+        card = QFrame()
+        card.setObjectName("AnalyticsCard")
+
+        layout = QVBoxLayout(card)
+
+        name = QLabel(title)
+        name.setObjectName("Muted")
+
+        number = QLabel(str(value))
+        number.setStyleSheet(
+            "font-size: 17pt; font-weight: bold; color: #52d9e8;"
+        )
+        number.setWordWrap(True)
+
+        layout.addWidget(name)
+        layout.addWidget(number)
+
+        self.stats_grid.addWidget(card, row, column)
+
+    def _clear_charts(self):
+        self.metrics_chart.set_data(
+            "Model Performance (%)"
+        )
+        self.distribution_chart.set_data(
+            "Class / Anomaly Distribution"
+        )
+        self.feature_chart.set_data(
+            "Feature Importance"
+        )
+        self.matrix_chart.set_data()
+        self.score_chart.set_data(
+            "Anomaly Score Distribution"
+        )
+        self.score_chart.hide()
+
+        self.matrix_note.setText("")
+
+        self.column_combo.blockSignals(True)
+        self.column_combo.clear()
+        self.column_combo.blockSignals(False)
+
+        self.column_chart.set_data(
+            "Column distribution"
+        )
+
+    def set_dataset(self, path: str, label_column=None):
+        """Called when Dataset Center selects a new dataset."""
+
+        self.current_dataset_path = str(path)
+        self.current_label_column = label_column or None
+
+        self.current_report = {}
+
+        self.dataset_label.setText(
+            f"Selected dataset: {Path(path).name}"
+        )
+
+        self.summary_label.setText(
+            "Dataset selected. Run ML Workbench to generate analytics."
+        )
+
+        self._clear_stats()
+        self._clear_charts()
+
+    def set_analysis_result(self, summary):
+        """Called when ML Workbench completes successfully."""
+
+        if not isinstance(summary, dict):
+            return
+
+        result_path = summary.get("source_file")
+
+        if self.current_dataset_path and result_path:
+            try:
+                current = Path(
+                    self.current_dataset_path
+                ).resolve()
+
+                completed = Path(result_path).resolve()
+
+                if current != completed:
+                    return
+            except (OSError, ValueError):
+                return
+
+        self.current_report = summary
+
+        self._update_summary()
+        self._update_column_list()
+        self._update_ml_results()
+
+    def refresh(self):
+        """Refresh the current live dashboard without loading old reports."""
+
+        if self.current_report:
+            self._update_summary()
+            self._update_ml_results()
+
+    def _update_summary(self):
+         report = self.current_report
+
+         self._clear_stats()
+         rows = report.get("rows", 0)
+         columns = report.get("columns", 0)
+         test_rows = report.get("test_rows", 0)
+         task = report.get("task", "Unknown")
+
+         self.summary_label.setText(
+            f"Dataset: {Path(report.get('source_file', 'Unknown')).name}"
+            f"    |    Task: {task.replace('_', ' ').title()}"
+        )
+
+         values = [
+            ("Dataset Rows", rows),
+            ("Dataset Columns", columns),
+            ("Test Rows", test_rows),
+            (
+                "Task",
+                task.replace("_", " ").title(),
+            ),
+            (
+                "Feature Count",
+                len(report.get("feature_columns", [])),
+            ),
+            (
+                "Removed Constant Features",
+                report.get(
+                    "constant_features_removed_count",
+                    0,
+                ),
+            ),
+        ]
+
+         for index, (name, value) in enumerate(values):
+            self._add_stat(
+                index // 3,
+                index % 3,
+                name,
+                value,
+            )
+
+    def _update_column_list(self):
+        self.column_combo.blockSignals(True)
+        self.column_combo.clear()
+
+        profiles = self.current_report.get(
+            "column_profiles",
+            [],
+        )
+
+        for profile in profiles:
+            self.column_combo.addItem(
+                profile.get("name", "Unnamed column"),
+                profile,
+            )
+
+        self.column_combo.blockSignals(False)
+
+        if profiles:
+            self._show_column_chart()
+        else:
+            self.column_chart.set_data(
+                "Dataset column distribution"
+            )
+
+    def _show_column_chart(self, index=None):
+        profile = self.column_combo.currentData()
+
+        if not profile:
+            return
+
+        name = profile.get("name", "Column")
+        kind = profile.get("kind", "unknown")
+
+        title = (
+            f"{name} — "
+            f"{'Numeric distribution' if kind == 'numeric' else 'Category distribution'}"
+        )
+
+        self.column_chart.set_data(
+            title,
+            profile.get("chart_labels", []),
+            profile.get("chart_values", []),
+        )
+
+    def _update_ml_results(self):
+        report = self.current_report
+
+        if report.get("task") == "classification":
+            self._show_classification_results(report)
+        else:
+            self._show_anomaly_results(report)
+
+    def _show_classification_results(self, report):
+        metrics = report.get("metrics", {})
+
+        metric_names = [
+            "accuracy",
+            "precision_macro",
+            "recall_macro",
+            "f1_macro",
+        ]
+
+        labels = []
+        values = []
+
+        for name in metric_names:
+            value = metrics.get(name)
+
+            if isinstance(value, (int, float)):
+                labels.append(
+                    name.replace("_", " ").title()
+                )
+                values.append(float(value) * 100)
+
+        self.metrics_chart.set_data(
+            "Model Performance (%)",
+            labels,
+            values,
+            )
+
+        distribution = report.get(
+            "class_distribution",
+            {},
+        )
+
+        self.distribution_chart.set_data(
+            "Class Distribution",
+            distribution.get("labels", []),
+            distribution.get("values", []),
+        )
+
+        importance = report.get(
+            "feature_importance",
+            {},
+        )
+
+        items = importance.get("items", [])
+
+        self.feature_chart.set_data(
+            "Feature Importance",
+            [item["feature"] for item in items],
+            [item["importance"] for item in items],
+        )
+
+        self.matrix_chart.set_data(
+            metrics.get("labels", []),
+            metrics.get("confusion_matrix", []),
+        )
+        self.matrix_note.setText(
+            "Classification metrics and confusion matrix "
+            "are calculated from real test predictions."
+        )
+
+        self.score_chart.hide()
+
+    def _show_anomaly_results(self, report):
+        self.metrics_chart.set_data(
+            "Model Performance",
+            empty_message=(
+                "Unavailable: ground-truth labels are not provided."
+            ),
+        )
+
+        distribution = report.get(
+            "anomaly_distribution",
+            {},
+        )
+
+        self.distribution_chart.set_data(
+            "Predicted Anomaly Distribution",
+            distribution.get("labels", []),
+            distribution.get("values", []),
+        )
+
+        importance = report.get(
+            "feature_importance",
+            {},
+        )
+
+        items = importance.get("items", [])
+
+        self.feature_chart.set_data(
+            "Feature Importance",
+            [item["feature"] for item in items],
+            [item["importance"] for item in items],
+        )
+
+        if not importance.get("available", False):
+            self.feature_chart.empty_message = (
+                importance.get(
+                    "reason",
+                    "Not provided by this model.",
+                )
+            )
+            self.feature_chart.update()
+
+        self.matrix_chart.set_data()
+
+        self.matrix_note.setText(
+            report.get(
+                "anomaly_note",
+                "Predictions are not confirmed attacks. "
+                "Classification metrics and confusion matrix "
+                "need ground-truth labels.",
+            )
+        )
+
+        score_distribution = report.get(
+            "anomaly_score_distribution",
+            {},
+        )
+
+        self.score_chart.set_data(
+            "Anomaly Score Distribution",
+            score_distribution.get("labels", []),
+            score_distribution.get("values", []),
+        )
+
+        self.score_chart.show()

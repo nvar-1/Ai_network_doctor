@@ -1,0 +1,314 @@
+﻿"""File-based workflow for dataset-driven ML analytics."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+import json
+
+import pandas as pd
+
+from src.ml.data_loader import load_dataset, detect_label_column
+from src.ml.pipeline import run_ml_pipeline
+
+
+def _build_column_profiles(
+    dataframe: pd.DataFrame,
+) -> list[dict[str, Any]]:
+    """Build chart data for every dataset column."""
+    profiles: list[dict[str, Any]] = []
+
+    for column in dataframe.columns:
+        series = dataframe[column]
+        non_null = series.dropna()
+        numeric = pd.to_numeric(non_null, errors="coerce")
+
+        is_numeric = (
+            len(non_null) > 0
+            and numeric.notna().sum() / len(non_null) >= 0.8
+        )
+
+        profile: dict[str, Any] = {
+            "name": str(column),
+            "dtype": str(series.dtype),
+            "missing_count": int(series.isna().sum()),
+            "unique_count": int(series.nunique(dropna=True)),
+            "kind": "numeric" if is_numeric else "categorical",
+            "chart_labels": [],
+            "chart_values": [],
+        }
+
+        if is_numeric:
+            values = numeric.replace(
+                [float("inf"), float("-inf")],
+                float("nan"),
+            ).dropna()
+
+            if not values.empty:
+                if values.nunique() == 1:
+                    profile["chart_labels"] = [str(values.iloc[0])]
+                    profile["chart_values"] = [int(len(values))]
+                else:
+                    bins = min(10, max(2, int(values.nunique())))
+                    grouped = pd.cut(values, bins=bins)
+                    counts = grouped.value_counts(sort=False)
+
+                    profile["chart_labels"] = [
+                        str(interval) for interval in counts.index
+                    ]
+                    profile["chart_values"] = [
+                        int(value) for value in counts.values
+                    ]
+        else:
+            counts = non_null.astype(str).value_counts()
+            top = counts.head(12)
+
+            labels = [str(value) for value in top.index]
+            chart_values = [int(value) for value in top.values]
+
+            remaining = int(counts.iloc[12:].sum())
+
+            if remaining:
+                labels.append("Other")
+                chart_values.append(remaining)
+
+            profile["chart_labels"] = labels
+            profile["chart_values"] = chart_values
+
+        profiles.append(profile)
+
+    return profiles
+
+
+def _build_distribution(
+    series: pd.Series,
+) -> dict[str, Any]:
+    """Build a categorical distribution using actual values."""
+    counts = series.value_counts(dropna=False)
+
+    labels = [
+        "(Missing)" if pd.isna(value) else str(value)
+        for value in counts.index
+    ]
+
+    values = [int(value) for value in counts.values]
+
+    return {
+        "labels": labels,
+        "values": values,
+        "total": int(sum(values)),
+    }
+
+
+def _build_numeric_distribution(
+    series: pd.Series,
+) -> dict[str, Any]:
+    """Build a histogram from actual numeric values."""
+    numeric = pd.to_numeric(series, errors="coerce")
+
+    numeric = numeric.replace(
+        [float("inf"), float("-inf")],
+        float("nan"),
+    ).dropna()
+
+    if numeric.empty:
+        return {
+            "labels": [],
+            "values": [],
+            "total": 0,
+        }
+
+    if numeric.nunique() == 1:
+        return {
+            "labels": [str(numeric.iloc[0])],
+            "values": [int(len(numeric))],
+            "total": int(len(numeric)),
+        }
+
+    bins = min(10, max(2, int(numeric.nunique())))
+    grouped = pd.cut(numeric, bins=bins)
+    counts = grouped.value_counts(sort=False)
+
+    return {
+        "labels": [str(interval) for interval in counts.index],
+        "values": [int(value) for value in counts.values],
+        "total": int(len(numeric)),
+    }
+def _build_feature_importance(
+    bundle: dict[str, Any],
+) -> dict[str, Any]:
+    """Return real feature importance when supported by the model."""
+    model = bundle.get("model")
+    feature_names = bundle.get("feature_names", [])
+
+    importances = getattr(model, "feature_importances_", None)
+
+    if importances is None:
+        return {
+            "available": False,
+            "reason": (
+                "This model does not provide standard feature importance."
+            ),
+            "items": [],
+        }
+
+    if len(feature_names) != len(importances):
+        return {
+            "available": False,
+            "reason": "Feature names and importance values do not match.",
+            "items": [],
+        }
+
+    items = [
+        {
+            "feature": str(name),
+            "importance": float(value),
+        }
+        for name, value in zip(feature_names, importances)
+    ]
+
+    items.sort(
+        key=lambda item: item["importance"],
+        reverse=True,
+    )
+
+    return {
+        "available": True,
+        "reason": None,
+        "items": items[:15],
+    }
+
+
+def analyze_dataset_file(
+    file_path: str | Path,
+    label_column: str | None = None,
+    model_output: str | Path | None = None,
+    report_output: str | Path | None = None,
+    test_size: float = 0.2,
+    random_state: int = 42,
+) -> dict[str, Any]:
+    """
+    Load a dataset and run classification or anomaly detection.
+
+    Labeled datasets receive classification analytics.
+    Unlabeled datasets receive anomaly detection analytics.
+    """
+    path = Path(file_path)
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Dataset file does not exist: {path}"
+        )
+
+    dataframe = load_dataset(path)
+
+    if not isinstance(dataframe, pd.DataFrame) or dataframe.empty:
+        raise ValueError(
+            "The selected dataset is empty or could not be loaded"
+        )
+
+    dataframe.columns = [
+        str(column).strip() for column in dataframe.columns
+    ]
+
+    chosen_label = (
+        label_column.strip()
+        if isinstance(label_column, str) and label_column.strip()
+        else None
+    )
+
+    if chosen_label:
+        if chosen_label not in dataframe.columns:
+            raise ValueError(
+                f"Requested label column '{chosen_label}' was not found. "
+                f"Available columns: {list(dataframe.columns)}"
+            )
+    else:
+        detected = detect_label_column(dataframe)
+
+        if detected in dataframe.columns:
+            chosen_label = detected
+
+    result = run_ml_pipeline(
+        dataframe=dataframe,
+        label_column=chosen_label,
+        model_output=model_output,
+        test_size=test_size,
+        random_state=random_state,
+    )
+
+    bundle = result["bundle"]
+
+    summary: dict[str, Any] = {
+        "source_file": str(path.resolve()),
+        "rows": int(len(dataframe)),
+        "columns": int(len(dataframe.columns)),
+        "column_names": [
+            str(column) for column in dataframe.columns
+        ],
+        "task": result["task"],
+        "label_column": chosen_label,
+        "feature_columns": list(result["feature_columns"]),
+        "test_rows": int(result["test_rows"]),
+        "constant_features_removed": result.get(
+            "constant_features_removed", []
+        ),
+        "constant_features_removed_count": result.get(
+            "constant_features_removed_count", 0
+        ),
+        "column_profiles": _build_column_profiles(dataframe),
+        "feature_importance": _build_feature_importance(bundle),
+    }
+
+    if result["task"] == "classification":
+        summary["class_distribution"] = _build_distribution(
+            dataframe[chosen_label]
+        )
+
+        summary["metrics"] = result["metrics"]
+
+    else:
+        predictions = result["test_predictions"]
+
+        summary["anomaly_counts"] = {
+            str(key): int(value)
+            for key, value in predictions["predicted_label"]
+            .value_counts()
+            .items()
+        }
+        summary["anomaly_distribution"] = _build_distribution(
+            predictions["predicted_label"]
+        )
+
+        summary["anomaly_score_distribution"] = (
+            _build_numeric_distribution(
+                predictions["anomaly_score"]
+            )
+        )
+
+        summary["anomaly_note"] = (
+            "These are model predictions, not confirmed attacks. "
+            "Ground-truth labels are not available."
+        )
+
+    if report_output is not None:
+        report_path = Path(report_output)
+        report_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        report_path.write_text(
+            json.dumps(
+                summary,
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+
+        summary["report_path"] = str(report_path)
+
+    result["summary"] = summary
+
+    return result
